@@ -1,6 +1,5 @@
 import math
 import os
-import random
 import queue
 import threading
 import time
@@ -15,6 +14,10 @@ from mouse import Mouse, button_states
 from capture_udp import get_frame, close_capture
 from detection import find_best_target, load_model, set_classes, get_available_classes
 from config import config
+
+
+# Local random instance for runtime drift (does not affect aim movement)
+import random as _random_module
 
 
 _aimbot_running = False
@@ -227,7 +230,7 @@ def _update_dynamic_runtime_params():
         if not _dynamic_mod_started:
             _dynamic_mod_started = True
             _dynamic_mod_start_ts = now
-            rng = random.Random(int(now * 1000) ^ os.getpid())
+            rng = _random_module.Random(int(now * 1000) ^ os.getpid())
             for attr in attrs:
                 _dynamic_mod_base[attr] = float(getattr(config, attr))
                 _dynamic_mod_periods[attr] = rng.uniform(period_min, period_max)
@@ -297,8 +300,6 @@ class SnapEngine:
     def reset(self):
         self.carry_x = 0.0
         self.carry_y = 0.0
-        self.smoothed_x = 0.0
-        self.smoothed_y = 0.0
 
     def calculate_move(self, tx: float, ty: float, fw: float, fh: float) -> Tuple[int, int]:
         smooth = max(0.001, float(getattr(config, "smoothing_factor", 0.1)))
@@ -313,21 +314,10 @@ class SnapEngine:
 
         ratio = self.base_snap if dist > 12 else self.base_micro
         
-        # Целевая скорость (без сглаживания)
-        target_x = dx * ratio * 2.0
-        target_y = dy * ratio * 2.0
-        
-        # Экспоненциальное сглаживание: smooth ближе к 0 = очень плавно, smooth ближе к 1+ = быстро
-        # alpha определяет, насколько быстро выход стремится к целевому значению
-        alpha = min(1.0, smooth)
-        out_x = self.smoothed_x + alpha * (target_x - self.smoothed_x)
-        out_y = self.smoothed_y + alpha * (target_y - self.smoothed_y)
-        
-        # Сохраняем сглаженное значение для следующего кадра
-        self.smoothed_x = out_x
-        self.smoothed_y = out_y
+        out_x = dx * ratio * 2.0
+        out_y = dy * ratio * 2.0
 
-        max_v = float(getattr(config, "max_speed", 65.0))
+        max_v = float(getattr(config, "max_speed", 200.0))
         out_x = float(np.clip(out_x, -max_v, max_v))
         out_y = float(np.clip(out_y, -max_v, max_v))
 
@@ -1120,6 +1110,7 @@ class MotionController:
         self.snap = SnapEngine()
         self.prev_error = np.zeros(2, dtype=np.float32)
         self.prev_command = np.zeros(2, dtype=np.float32)
+        self.filtered_command = np.zeros(2, dtype=np.float32)
         self.settled = False
         self.last_tremor_time = 0.0
 
@@ -1127,6 +1118,7 @@ class MotionController:
         self.snap.reset()
         self.prev_error[:] = 0.0
         self.prev_command[:] = 0.0
+        self.filtered_command[:] = 0.0
         self.settled = False
         self.last_tremor_time = 0.0
 
@@ -1145,13 +1137,14 @@ class MotionController:
         near_target = float(getattr(config, "near_target_threshold", 6.0))
         pd_d = float(getattr(config, "pd_d", 0.12))
         damping_factor = float(getattr(config, "damping_factor", 0.45))
-        max_acc = float(getattr(config, "max_acceleration", 14.0))
-        delta_limit = float(getattr(config, "command_delta_limit", 18.0))
+        max_acc = float(getattr(config, "max_acceleration", 200.0))
+        delta_limit = float(getattr(config, "command_delta_limit", 200.0))
         settle_enabled = bool(getattr(config, "aim_settle_enabled", False))
         settle_radius = float(getattr(config, "aim_settle_radius", 0.8))
         release_radius = max(settle_radius + 0.1, float(getattr(config, "aim_release_radius", 1.6)))
         settle_stable_delta = float(getattr(config, "aim_settle_stable_delta", 0.45))
         near_cap_enabled = bool(getattr(config, "near_target_command_cap", False))
+        smoothing_factor = float(getattr(config, "smoothing_factor", 0.14))
 
         error_len = float(np.linalg.norm(error))
         d_error_raw = error - self.prev_error
@@ -1181,6 +1174,14 @@ class MotionController:
 
         base_dx, base_dy = self.snap.calculate_move(control_pos[0], control_pos[1], w, h)
         command = np.array([base_dx, base_dy], dtype=np.float32)
+
+        # Low-pass filter for smoothness control (exponential smoothing)
+        # alpha = 1 / (1 + smoothing_factor * 4)
+        # small smoothing_factor -> alpha close to 1 -> fast reaction
+        # large smoothing_factor -> alpha close to 0 -> very smooth/slow
+        alpha = 1.0 / (1.0 + smoothing_factor * 4.0)
+        self.filtered_command = alpha * command + (1.0 - alpha) * self.filtered_command
+        command = self.filtered_command
 
         d_error = d_error_raw
         command += pd_d * d_error
@@ -1215,19 +1216,6 @@ class MotionController:
 
         if settle_zone:
             command *= 0.20
-            now_tremor = time.perf_counter()
-            if (now_tremor - self.last_tremor_time) >= 0.10 and random.random() < 0.05:
-                command[0] += random.randint(-1, 1)
-                command[1] += random.randint(-1, 1)
-                self.last_tremor_time = now_tremor
-
-        # Tiny non-deterministic 0-1 px variation, but only when the command is
-        # already large enough to avoid amplifying near-zero jitter.
-        if random.random() < 0.10:
-            if abs(float(command[0])) >= 1.0:
-                command[0] += random.randint(-1, 1)
-            if abs(float(command[1])) >= 1.0:
-                command[1] += random.randint(-1, 1)
 
         self.prev_error = error.copy()
         self.prev_command = command.copy()
@@ -1393,10 +1381,7 @@ class SmoothCommandStreamer:
                 if abs(rem) <= min_abs:
                     self.remaining[i] = 0.0
                     continue
-                if random.random() < 0.30 and max_step > 1:
-                    step_cap = 1
-                else:
-                    step_cap = max_step
+                step_cap = max_step
                 step = int(np.sign(rem) * min(step_cap, max(1, math.ceil(abs(rem)))))
                 out[i] = step
                 self.remaining[i] -= step
