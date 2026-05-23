@@ -297,6 +297,8 @@ class SnapEngine:
     def reset(self):
         self.carry_x = 0.0
         self.carry_y = 0.0
+        self.smoothed_x = 0.0
+        self.smoothed_y = 0.0
 
     def calculate_move(self, tx: float, ty: float, fw: float, fh: float) -> Tuple[int, int]:
         smooth = max(0.001, float(getattr(config, "smoothing_factor", 0.1)))
@@ -310,8 +312,20 @@ class SnapEngine:
             return 0, 0
 
         ratio = self.base_snap if dist > 12 else self.base_micro
-        out_x = (dx * ratio * 2.0) / (smooth * 10.0)
-        out_y = (dy * ratio * 2.0) / (smooth * 10.0)
+        
+        # Целевая скорость (без сглаживания)
+        target_x = dx * ratio * 2.0
+        target_y = dy * ratio * 2.0
+        
+        # Экспоненциальное сглаживание: smooth ближе к 0 = очень плавно, smooth ближе к 1+ = быстро
+        # alpha определяет, насколько быстро выход стремится к целевому значению
+        alpha = min(1.0, smooth)
+        out_x = self.smoothed_x + alpha * (target_x - self.smoothed_x)
+        out_y = self.smoothed_y + alpha * (target_y - self.smoothed_y)
+        
+        # Сохраняем сглаженное значение для следующего кадра
+        self.smoothed_x = out_x
+        self.smoothed_y = out_y
 
         max_v = float(getattr(config, "max_speed", 65.0))
         out_x = float(np.clip(out_x, -max_v, max_v))
