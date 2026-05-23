@@ -33,7 +33,7 @@ DEFAULT_CONFIG = {
     "smoothing_factor": 0.14,
     "normal_x_speed": 1.0,
     "normal_y_speed": 1.0,
-    "max_speed": 65.0,
+    "max_speed": 200.0,
 
     # Bezier
     "bezier_segments": 5,
@@ -54,7 +54,7 @@ DEFAULT_CONFIG = {
     "switch_delta": 3.4,
     "commitment_window_frames": 18,
     "confirm_frames": 5,
-    "ghost_follow_frames": 2,
+    "ghost_follow_frames": 6,
     "weak_confidence_threshold": 0.28,
     "prediction_blend": 0.18,
     "lost_velocity_damping": 0.20,
@@ -87,6 +87,9 @@ DEFAULT_CONFIG = {
     "hard_switch_min_match_quality": 0.42,
     "hard_switch_min_age": 3,
 
+    # Target acquisition timeout
+    "target_stale_timeout": 0.35,
+
     # Tracker filter
     "tracker_alpha": 0.66,
     "tracker_beta": 0.14,
@@ -101,8 +104,8 @@ DEFAULT_CONFIG = {
     "near_target_command_cap": False,
     "pd_d": 0.0,
     "damping_factor": 0.35,
-    "max_acceleration": 34.0,
-    "command_delta_limit": 48.0,
+    "max_acceleration": 200.0,
+    "command_delta_limit": 200.0,
 
     "controller_hz": 1000.0,
 
